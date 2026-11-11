@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Visor</AssemblyName>
+    <RootNamespace>Visor</RootNamespace>
+    <Version>0.1.0</Version>
+    <Product>Visor</Product>
+
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <ApplicationVisualStyles>true</ApplicationVisualStyles>
+
+    <!-- Мінімальне навантаження: без серверного/фонового GC, без PGO-перекомпіляцій -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DebugType>embedded</DebugType>
+    <!-- The ASCII live wallpaper copies glyph tiles straight into DIB memory. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Precompiled (ReadyToRun) code in published builds: less JIT work, faster start at logon. -->
+    <PublishReadyToRun>true</PublishReadyToRun>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Anthropic" Version="13.4.0" />
+    <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+    <PackageReference Include="System.Speech" Version="8.0.0" />
+    <PackageReference Include="Whisper.net" Version="1.9.1" />
+    <PackageReference Include="Whisper.net.Runtime" Version="1.9.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The OpenJarvis submodule (Python) is a separate program, not part of this build. -->
+    <Compile Remove="jarvis\**" />
+    <None Remove="jarvis\**" />
+    <Content Remove="jarvis\**" />
+    <EmbeddedResource Remove="jarvis\**" />
+    <!-- Licence notices shipped next to Visor.exe (About Visor > third-party notices). -->
+    <None Include="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="jarvis\LICENSE" Link="licenses\OpenJarvis-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" Condition="Exists('jarvis\LICENSE')" />
+  </ItemGroup>
+
+</Project>
