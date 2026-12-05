@@ -15,6 +15,12 @@ Visor uses or runs the following third-party software. Each keeps its own licenc
 - If files in `jarvis/` are ever changed, each changed file must carry a prominent notice saying it was
   modified (Apache-2.0, section 4(b)), and those changes will be listed here.
 
+## Built-in language model
+
+- llama.cpp and LLamaSharp (MIT): run the built-in model inside Visor.
+- Qwen2.5-0.5B-Instruct by Alibaba Cloud (Apache-2.0): the default model file. It is downloaded separately
+  into `%AppData%\Visor\models` and is not distributed with Visor.
+
 ## Speech and audio
 
 - whisper.cpp / Whisper.net (MIT): speech recognition. The Whisper models are by OpenAI (MIT).
@@ -29,4 +35,4 @@ Visor uses or runs the following third-party software. Each keeps its own licenc
 ## Other
 
 - Anthropic C# SDK (MIT): used only for the optional Claude brain.
-- Ollama (MIT): runs separately as the local model server.
+- Ollama (MIT): optional, runs separately as a model server for OpenJarvis.

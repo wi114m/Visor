@@ -31,12 +31,20 @@ public sealed class AppConfig
     public string AssistantVoice { get; set; } = "";
     /// <summary>Speaking speed, 0.5 .. 2.</summary>
     public float VoiceSpeed { get; set; } = 1f;
-    /// <summary>Where Jarvis gets answers: "ollama" (free, local), "openjarvis" (local agent) or "claude" (API key).</summary>
-    public string JarvisBrain { get; set; } = "ollama";
+    /// <summary>How loud the assistant speaks, 0 .. 1 (the Windows volume still applies on top).</summary>
+    public float VoiceVolume { get; set; } = 1f;
+    /// <summary>Conversation mode: after an answer, keep listening a few seconds for a reply without the name.</summary>
+    public bool JarvisConversation { get; set; } = true;
+    /// <summary>Where Jarvis gets answers: "local" (built-in model, offline), "openjarvis" (local agent) or "claude" (API key).</summary>
+    public string JarvisBrain { get; set; } = "local";
     /// <summary>The OpenJarvis agent backend (jarvis/ submodule, tray menu > Jarvis > OpenJarvis settings).</summary>
     public Visor.Assistant.OpenJarvis.OpenJarvisSettings OpenJarvis { get; set; } = new();
-    /// <summary>Local model name for Ollama.</summary>
-    public string OllamaModel { get; set; } = "llama3.2:1b";
+    /// <summary>The built-in model: a GGUF file in %AppData%\Visor\models (or a full path).</summary>
+    public string LocalModel { get; set; } = Visor.Assistant.LocalBrain.DefaultModel;
+    /// <summary>Whisper model for requests: a ggml file in %AppData%\Visor\models. Empty = the best one present.</summary>
+    public string WhisperModel { get; set; } = "";
+    /// <summary>Keep the last 30 request recordings in %AppData%\Visor\recordings (to tune recognition).</summary>
+    public bool SaveRecordings { get; set; }
     /// <summary>Claude API key, DPAPI-encrypted for the current Windows user.</summary>
     public string? ClaudeKeyProtected { get; set; }
     public List<WidgetConfig> Widgets { get; set; } = new();

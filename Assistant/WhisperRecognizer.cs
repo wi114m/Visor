@@ -12,16 +12,40 @@ namespace Visor.Assistant;
 /// </summary>
 internal sealed class WhisperRecognizer : IDisposable
 {
-    public static string ModelPath => Path.Combine(AppConfig.Dir, "models", "ggml-base.en.bin");
+    private static string Models => Path.Combine(AppConfig.Dir, "models");
+    /// <summary>Model chosen in settings (config WhisperModel); empty = the most accurate one present.</summary>
+    public static string Preferred { get; set; } = "";
+
+    /// <summary>
+    /// Model for requests. small.en recognised clean speech far better than base.en in tests (7/8 vs 4/8 phrases
+    /// word for word) and still answers in about half a second on the CPU.
+    /// </summary>
+    public static string ModelPath
+    {
+        get
+        {
+            if (Preferred.Length > 0 && File.Exists(Path.Combine(Models, Preferred))) return Path.Combine(Models, Preferred);
+            foreach (var name in new[] { "ggml-small.en.bin", "ggml-base.en.bin" })
+                if (File.Exists(Path.Combine(Models, name))) return Path.Combine(Models, name);
+            return Path.Combine(Models, "ggml-base.en.bin");
+        }
+    }
     public static bool Available => File.Exists(ModelPath) && new FileInfo(ModelPath).Length > 50_000_000;
-    /// <summary>Small model for the always-on wake word check (about 4x less CPU than base.en).</summary>
-    public static string TinyPath => Path.Combine(AppConfig.Dir, "models", "ggml-tiny.en.bin");
-    public static bool TinyAvailable => File.Exists(TinyPath) && new FileInfo(TinyPath).Length > 30_000_000;
+
+    /// <summary>
+    /// Lighter model for the always-on wake word check. base.en, not tiny.en: in tests tiny.en kept repeating
+    /// phrases, which made it slower than base.en as well as less accurate.
+    /// </summary>
+    public static string TinyPath => Path.Combine(Models, "ggml-base.en.bin");
+    /// <summary>True when the wake check has its own, lighter model (otherwise it uses the request model).</summary>
+    public static bool TinyAvailable => File.Exists(TinyPath) && !string.Equals(TinyPath, ModelPath, StringComparison.OrdinalIgnoreCase);
 
     // Short on purpose: a long prompt costs decoding time. It nudges spelling of likely words.
     private static string BasePrompt => $"{Persona.Name}. Open Spotify, Chrome, YouTube.";
     /// <summary>Phrases from the user's own commands, so names like "Genshin" are recognized.</summary>
     public static volatile string ExtraVocabulary = "";
+    /// <summary>When set, every request recording is kept here with what was heard (last 30), to tune recognition.</summary>
+    public static string? SaveRecordingsTo { get; set; }
     private static string DefaultPrompt => ExtraVocabulary.Length == 0 ? BasePrompt : BasePrompt + " " + ExtraVocabulary + ".";
 
     public const int Rate = 16000;
@@ -40,7 +64,7 @@ internal sealed class WhisperRecognizer : IDisposable
     private WhisperFactory? _factory, _tiny;
     private System.Threading.Timer? _unload;
 
-    /// <summary>While true (wake word on) the wake model (tiny.en, or base.en without it) stays loaded.</summary>
+    /// <summary>While true (wake word on) the wake model (base.en, or the request model without it) stays loaded.</summary>
     public bool KeepLoaded { get; set; }
 
     private WaveInEvent? _wave;
@@ -153,6 +177,7 @@ internal sealed class WhisperRecognizer : IDisposable
             SpeechEnded?.Invoke();
             string? text = null;
             try { text = await TranscribeAsync(audio, null, ct); } catch (OperationCanceledException) { return; } catch { }
+            SaveRecording(audio, text);
             if (!ct.IsCancellationRequested) Final?.Invoke(text);
         });
     }
@@ -201,6 +226,9 @@ internal sealed class WhisperRecognizer : IDisposable
                 .WithAudioContextSize(audioCtx)
                 .WithNoContext()
                 .WithSingleSegment()
+                // Speech is about 3 tokens a second. The cap stops a repetition loop ("You You You ...") early;
+                // without it whisper.cpp decodes a looping clip up to five times at rising temperatures.
+                .WithMaxTokensPerSegment((int)(seconds * 6) + 16)
                 .Build();
 
             var text = new System.Text.StringBuilder();
@@ -231,7 +259,30 @@ internal sealed class WhisperRecognizer : IDisposable
         t = Regex.Replace(t, @"\s+", " ").Trim();
         if (t.Length < 2) return null;
         if (Regex.IsMatch(t, @"^(thank you\.?|thanks for watching!?|you|bye\.?|\.+)$", RegexOptions.IgnoreCase)) return null;
+        // Whisper sometimes loops on short clips: "Open the browser. Open the browser." -> "Open the browser."
+        var loop = Regex.Match(t, @"^(?<p>.{4,}?[.!?]?)(?:\s+\k<p>)+$", RegexOptions.IgnoreCase);
+        if (loop.Success) t = loop.Groups["p"].Value;
         return t;
+    }
+
+    /// <summary>Keeps the clip as a 16 kHz WAV plus a .txt with what Whisper heard (only when the option is on).</summary>
+    private static void SaveRecording(float[] audio, string? heard)
+    {
+        if (SaveRecordingsTo is not { } dir) return;
+        try
+        {
+            Directory.CreateDirectory(dir);
+            string stem = Path.Combine(dir, DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            using (var w = new WaveFileWriter(stem + ".wav", new WaveFormat(Rate, 16, 1)))
+                foreach (var s in audio) w.WriteSample(Math.Clamp(s, -1f, 1f));
+            File.WriteAllText(stem + ".txt", heard ?? "(nothing)");
+            foreach (var old in Directory.GetFiles(dir, "*.wav").OrderByDescending(f => f).Skip(30))
+            {
+                File.Delete(old);
+                File.Delete(Path.ChangeExtension(old, ".txt"));
+            }
+        }
+        catch { }
     }
 
     /// <summary>Frees the model's memory a few minutes after the last use.</summary>

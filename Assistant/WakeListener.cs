@@ -186,8 +186,8 @@ internal sealed class WakeListener : IDisposable
             // ("Hey Friday." in the prompt made it drop "Hey Friday" from the recording).
             string prompt = $"Assistant name: {Persona.Name}. Words: open, browser, downloads, time." +
                 (WhisperRecognizer.ExtraVocabulary.Length > 0 ? " " + WhisperRecognizer.ExtraVocabulary + "." : "");
-            // Every phrase is checked with the small tiny.en model (cheap); only a phrase that starts with
-            // the name and carries a command is read again with base.en, which understands commands better.
+            // Every phrase is checked with the lighter wake model (base.en); only a phrase that starts with
+            // the name and carries a command is read again with the request model (small.en), which understands commands better.
             string? text = await _whisper.TranscribeAsync(audio, prompt, CancellationToken.None, tiny: true);
             Log($"phrase {audio.Length / (double)Rate:0.0}s -> \"{text}\"");
             if (text == null || _paused) return;
@@ -195,7 +195,7 @@ internal sealed class WakeListener : IDisposable
             if (rest != null && WhisperRecognizer.TinyAvailable)
             {
                 string? full = await _whisper.TranscribeAsync(audio, prompt, CancellationToken.None);
-                Log($"  base.en -> \"{full}\"");
+                Log($"  re-read -> \"{full}\"");
                 if (full != null && TryParse(full, out string? better)) rest = better;
                 if (_paused) return;
             }

@@ -102,7 +102,7 @@ internal sealed class PiperSpeaker : IDisposable
                 var meter = new MeteringSampleProvider(_reader.ToSampleProvider(), _reader.WaveFormat.SampleRate / 30);
                 meter.StreamVolume += (_, e) => Level?.Invoke(Math.Clamp(e.MaxSampleValues.Max() * 1.6f, 0, 1));
                 _out = new WaveOutEvent { DesiredLatency = 120 };
-                _out.Init(meter.ToWaveProvider());
+                _out.Init(new LiveVolume(meter).ToWaveProvider());
                 string done = path;
                 var player = _out;
                 player.PlaybackStopped += (_, _) => Finished(done, player);

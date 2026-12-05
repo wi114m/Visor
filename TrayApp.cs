@@ -34,6 +34,7 @@ internal sealed class TrayApp : ApplicationContext
     private readonly System.Windows.Forms.Timer _ticker = new() { Interval = 1000 };
     private readonly List<DesktopWidget> _widgets = new();
     private NotchWindow? _notch;
+    private ControlCenter? _panel;
     private int _ticks;
 
     public TrayApp()
@@ -49,7 +50,8 @@ internal sealed class TrayApp : ApplicationContext
             ContextMenuStrip = _menu,
             Visible = true,
         };
-        _tray.MouseUp += (_, e) => { if (e.Button == MouseButtons.Left) PopupMenu(_menu); };
+        // Left click: the quick-settings panel. Right click: the full menu.
+        _tray.MouseUp += (_, e) => { if (e.Button == MouseButtons.Left) (_panel ??= new ControlCenter(this)).Toggle(); };
 
         SystemStats.Start();
         Jarvis = new Jarvis(Config, SaveConfig);
@@ -77,12 +79,30 @@ internal sealed class TrayApp : ApplicationContext
             t.Tick += (_, _) => { t.Dispose(); OpenCommands(); };
             t.Start();
         }
+        if (Environment.GetEnvironmentVariable("VISOR_OPEN_PANEL") == "1") // test hook: open the quick-settings panel
+        {
+            var t = new System.Windows.Forms.Timer { Interval = 1200 };
+            t.Tick += (_, _) => { t.Dispose(); (_panel ??= new ControlCenter(this)).Toggle(); };
+            t.Start();
+        }
         foreach (var c in Config.Widgets.ToList()) Spawn(c);
 
         if (Environment.GetEnvironmentVariable("VISOR_JARVIS_ASK") is { Length: > 0 } ask)
         {
+            // Several turns separated by "|" make a scripted conversation: each is asked when the previous answer is done.
+            var turns = new Queue<string>(ask.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
             var t = new System.Windows.Forms.Timer { Interval = 1500 };
-            t.Tick += (_, _) => { t.Stop(); Jarvis?.AskText(ask); };
+            bool first = true;
+            t.Tick += (_, _) =>
+            {
+                if (Jarvis == null) return;
+                bool ready = first || Jarvis.AwaitingReply || (Jarvis.State == JarvisState.Idle && !Config.JarvisConversation);
+                if (!ready) return;
+                first = false;
+                t.Interval = 300;
+                if (turns.Count == 0) { t.Stop(); return; }
+                Jarvis.AskText(turns.Dequeue());
+            };
             t.Start();
         }
         if (Environment.GetEnvironmentVariable("VISOR_JARVIS_DEMO") == "1")
@@ -130,12 +150,7 @@ internal sealed class TrayApp : ApplicationContext
             add.DropDownItems.Add(name, null, (_, _) => AddWidget(type));
 
         var lockItem = new ToolStripMenuItem("Lock widgets", null, (_, _) => SetLocked(!Config.WidgetsLocked));
-        var notchItem = new ToolStripMenuItem("Show notch", null, (_, _) =>
-        {
-            Config.NotchEnabled = !Config.NotchEnabled;
-            SetNotch(Config.NotchEnabled);
-            SaveConfig();
-        });
+        var notchItem = new ToolStripMenuItem("Show notch", null, (_, _) => ToggleNotch());
         var fsItem = new ToolStripMenuItem("Hide notch in fullscreen apps", null, (_, _) =>
         {
             Config.HideNotchInFullscreen = !Config.HideNotchInFullscreen;
@@ -161,42 +176,23 @@ internal sealed class TrayApp : ApplicationContext
         });
         var jarvisMenu = new ToolStripMenuItem("Jarvis");
         var talkItem = new ToolStripMenuItem("Talk to Jarvis", null, (_, _) => Jarvis?.Toggle()) { ShortcutKeyDisplayString = "Ctrl+Alt+J" };
-        var wakeItem = new ToolStripMenuItem("Listen for \"Jarvis\" (uses the mic all the time)", null, (_, _) =>
-        {
-            Config.JarvisWakeWord = !Config.JarvisWakeWord;
-            if (Jarvis?.TrySetWakeWord(Config.JarvisWakeWord) == false)
-                MessageBox.Show("The microphone or Windows speech recognizer isn't available.", "Visor");
-            SaveConfig();
-        });
+        var wakeItem = new ToolStripMenuItem("Listen for \"Jarvis\" (uses the mic all the time)", null, (_, _) => ToggleWakeWord());
         var commandsItem = new ToolStripMenuItem("Voice commands\u2026", null, (_, _) => OpenCommands());
+        var convoItem = new ToolStripMenuItem("Conversation mode (keep listening after an answer)", null, (_, _) => ToggleConversation());
+        var recordItem = new ToolStripMenuItem("Keep my last 30 requests as audio (to tune recognition)", null, (_, _) => ToggleRecordings());
         var keyItem = new ToolStripMenuItem("Set Claude API key\u2026", null, (_, _) =>
         {
             using var dlg = new KeyDialog(Jarvis.LoadKey(Config) != null);
             if (dlg.ShowDialog() == DialogResult.OK && dlg.Key != null) Jarvis?.SaveKey(dlg.Key);
         });
-        var localBrain = new ToolStripMenuItem("Answer with local model (Ollama, free)", null, (_, _) =>
-        {
-            Config.JarvisBrain = "ollama";
-            SaveConfig();
-        });
-        var claudeBrain = new ToolStripMenuItem("Answer with Claude (needs API key)", null, (_, _) =>
-        {
-            Config.JarvisBrain = "claude";
-            SaveConfig();
-        });
-        var agentBrain = new ToolStripMenuItem("Answer with OpenJarvis (local agent, can act on the PC)", null, (_, _) =>
-        {
-            Config.JarvisBrain = "openjarvis";
-            SaveConfig();
-            if (Visor.Assistant.OpenJarvis.JarvisHost.CheckInstall(Config.OpenJarvis) is { } problem)
-                MessageBox.Show(problem + "\n\nSetup steps are in README.md (\"OpenJarvis backend\").", "Visor", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            else if (Config.OpenJarvis.AutoStart) Jarvis?.OpenJarvisHost.WarmUp();
-        });
+        var localBrain = new ToolStripMenuItem("Answer with the built-in model (offline, free)", null, (_, _) => SetBrain("local"));
+        var claudeBrain = new ToolStripMenuItem("Answer with Claude (needs API key)", null, (_, _) => SetBrain("claude"));
+        var agentBrain = new ToolStripMenuItem("Answer with OpenJarvis (agent; needs a model server)", null, (_, _) => SetBrain("openjarvis"));
         var agentSettings = new ToolStripMenuItem("OpenJarvis settings\u2026", null, (_, _) => OpenOpenJarvisSettings());
         jarvisMenu.DropDownItems.AddRange(new ToolStripItem[]
         {
-            talkItem, wakeItem, commandsItem, new ToolStripSeparator(), localBrain, agentBrain, claudeBrain, keyItem,
-            new ToolStripSeparator(), agentSettings,
+            talkItem, wakeItem, convoItem, commandsItem, new ToolStripSeparator(), localBrain, agentBrain, claudeBrain, keyItem,
+            new ToolStripSeparator(), agentSettings, recordItem,
         });
         var voiceItem = new ToolStripMenuItem("Name & voice\u2026", null, (_, _) => OpenVoiceSettings());
         jarvisMenu.DropDownItems.Insert(jarvisMenu.DropDownItems.IndexOf(commandsItem) + 1, voiceItem);
@@ -207,14 +203,12 @@ internal sealed class TrayApp : ApplicationContext
             wakeItem.Text = $"Listen for \"{Persona.Name}\" (uses the mic all the time)";
             bool claude = string.Equals(Config.JarvisBrain, "claude", StringComparison.OrdinalIgnoreCase);
             agentBrain.Checked = UsesOpenJarvis;
+            recordItem.Checked = Config.SaveRecordings;
+            convoItem.Checked = Config.JarvisConversation;
             localBrain.Checked = !claude && !UsesOpenJarvis;
             claudeBrain.Checked = claude;
         };
-        var autoItem = new ToolStripMenuItem("Start with Windows", null, (_, _) =>
-        {
-            try { Autostart.Set(!Autostart.IsEnabled); }
-            catch (Exception ex) { MessageBox.Show(ex.Message, "Visor"); }
-        });
+        var autoItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => ToggleAutostart());
 
         m.Items.AddRange(new ToolStripItem[]
         {
@@ -233,11 +227,7 @@ internal sealed class TrayApp : ApplicationContext
             fsItem,
             autoItem,
             new ToolStripSeparator(),
-            new ToolStripMenuItem("Open settings folder", null, (_, _) =>
-            {
-                Directory.CreateDirectory(AppConfig.Dir);
-                System.Diagnostics.Process.Start("explorer.exe", $"\"{AppConfig.Dir}\"");
-            }),
+            new ToolStripMenuItem("Open settings folder", null, (_, _) => OpenSettingsFolder()),
             new ToolStripMenuItem("About Visor\u2026", null, (_, _) => ShowAbout()),
             new ToolStripMenuItem("Quit Visor", null, (_, _) => Exit()),
         });
@@ -270,6 +260,73 @@ internal sealed class TrayApp : ApplicationContext
     }
 
     public void ShowMainMenu() => PopupMenu(_menu);
+
+    // ---------- Actions (shared by the menu and the quick-settings panel) ----------
+
+    internal void ToggleNotch()
+    {
+        Config.NotchEnabled = !Config.NotchEnabled;
+        SetNotch(Config.NotchEnabled);
+        SaveConfig();
+    }
+
+    internal void ToggleWallpaper() => _wallpaper?.SetEnabled(!Config.Wallpaper.Enabled);
+
+    internal void ToggleWakeWord()
+    {
+        Config.JarvisWakeWord = !Config.JarvisWakeWord;
+        if (Jarvis?.TrySetWakeWord(Config.JarvisWakeWord) == false)
+            MessageBox.Show("The microphone or Windows speech recognizer isn't available.", "Visor");
+        SaveConfig();
+    }
+
+    internal void ToggleRecordings()
+    {
+        Config.SaveRecordings = !Config.SaveRecordings;
+        SaveConfig();
+        Jarvis?.ApplyRecordingOption();
+        if (Config.SaveRecordings)
+            MessageBox.Show("Visor will keep your last 30 spoken requests, with what it heard, in\n" + Jarvis.RecordingsDir +
+                            "\n\nThey stay on this PC. Turn this off to stop recording.", "Visor");
+    }
+
+    internal void ToggleConversation()
+    {
+        Config.JarvisConversation = !Config.JarvisConversation;
+        SaveConfig();
+    }
+
+    internal void ToggleAutostart()
+    {
+        try { Autostart.Set(!Autostart.IsEnabled); }
+        catch (Exception ex) { MessageBox.Show(ex.Message, "Visor"); }
+    }
+
+    /// <summary>"local", "claude" or "openjarvis".</summary>
+    internal void SetBrain(string brain)
+    {
+        Config.JarvisBrain = brain;
+        SaveConfig();
+        if (brain != "openjarvis") return;
+        if (Visor.Assistant.OpenJarvis.JarvisHost.CheckInstall(Config.OpenJarvis) is { } problem)
+            MessageBox.Show(problem + "\n\nSetup steps are in README.md (\"OpenJarvis backend\").", "Visor", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        else if (Config.OpenJarvis.AutoStart) Jarvis?.OpenJarvisHost.WarmUp();
+    }
+
+    internal void OpenSettingsFolder()
+    {
+        Directory.CreateDirectory(AppConfig.Dir);
+        System.Diagnostics.Process.Start("explorer.exe", $"\"{AppConfig.Dir}\"");
+    }
+
+    internal void OpenWallpaperSettings()
+    {
+        if (_wallpaper == null) return;
+        if (_wallpaperForm is { IsDisposed: false }) { _wallpaperForm.Activate(); return; }
+        _wallpaperForm = new WallpaperSettingsForm(_wallpaper);
+        _wallpaperForm.FormClosed += (_, _) => _wallpaperForm = null;
+        _wallpaperForm.Show();
+    }
 
     // ---------- Notch ----------
 
@@ -351,7 +408,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private VoiceSettingsForm? _voiceForm;
 
-    private void OpenVoiceSettings()
+    internal void OpenVoiceSettings()
     {
         if (Jarvis == null) return;
         if (_voiceForm is { IsDisposed: false }) { _voiceForm.Activate(); return; }
@@ -362,7 +419,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private CommandsForm? _commandsForm;
 
-    private void OpenCommands()
+    internal void OpenCommands()
     {
         if (_commandsForm is { IsDisposed: false }) { _commandsForm.Activate(); return; }
         var list = Config.JarvisCommands;
@@ -400,16 +457,8 @@ internal sealed class TrayApp : ApplicationContext
     private ToolStripMenuItem WallpaperMenu()
     {
         var menu = new ToolStripMenuItem("Live wallpaper");
-        var show = new ToolStripMenuItem("Show ASCII wallpaper", null, (_, _) =>
-            _wallpaper?.SetEnabled(!Config.Wallpaper.Enabled));
-        var settings = new ToolStripMenuItem("Wallpaper settings\u2026", null, (_, _) =>
-        {
-            if (_wallpaper == null) return;
-            if (_wallpaperForm is { IsDisposed: false }) { _wallpaperForm.Activate(); return; }
-            _wallpaperForm = new WallpaperSettingsForm(_wallpaper);
-            _wallpaperForm.FormClosed += (_, _) => _wallpaperForm = null;
-            _wallpaperForm.Show();
-        });
+        var show = new ToolStripMenuItem("Show ASCII wallpaper", null, (_, _) => ToggleWallpaper());
+        var settings = new ToolStripMenuItem("Wallpaper settings\u2026", null, (_, _) => OpenWallpaperSettings());
         var lockScreen = new ToolStripMenuItem("Use as lock screen picture", null, (_, _) =>
         {
             if (_wallpaper == null) return;
@@ -437,7 +486,7 @@ internal sealed class TrayApp : ApplicationContext
         _ojForm.Show();
     }
 
-    private static void ShowAbout()
+    internal static void ShowAbout()
     {
         string notices = Path.Combine(AppContext.BaseDirectory, "THIRD-PARTY-NOTICES.md");
         var answer = MessageBox.Show(
@@ -452,8 +501,9 @@ internal sealed class TrayApp : ApplicationContext
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(notices) { UseShellExecute = true });
     }
 
-    private void Exit()
+    internal void Exit()
     {
+        _panel?.Dispose();
         _ticker.Stop();
         SystemStats.Stop();
         _hotkey?.Dispose();

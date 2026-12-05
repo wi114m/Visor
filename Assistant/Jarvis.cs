@@ -16,11 +16,12 @@ internal sealed class Jarvis : IDisposable
     private readonly Action _saveConfig;
     private readonly VoiceEngine _voice = new();
     private readonly ClaudeBrain _brain = new();
-    private readonly OllamaBrain _ollama = new();
+    private readonly LocalBrain _local = new();
     private readonly JarvisHost _ojHost;
     private readonly JarvisClient _openJarvis;
     private bool UseOpenJarvis => string.Equals(_config.JarvisBrain, "openjarvis", StringComparison.OrdinalIgnoreCase);
-    private bool UseOllama => !UseOpenJarvis && !string.Equals(_config.JarvisBrain, "claude", StringComparison.OrdinalIgnoreCase);
+    /// <summary>The built-in model (also for the old "ollama" setting, which it replaces).</summary>
+    private bool UseLocal => !UseOpenJarvis && !string.Equals(_config.JarvisBrain, "claude", StringComparison.OrdinalIgnoreCase);
     /// <summary>Visor's tool server for the OpenJarvis agent (set by the tray app).</summary>
     public VisorMcpServer? Tools { get; set; }
     /// <summary>The OpenJarvis backend process (for autostart and the settings dialog).</summary>
@@ -28,8 +29,22 @@ internal sealed class Jarvis : IDisposable
     private readonly System.Windows.Forms.Timer _linger = new() { Interval = 2600 };
     private CancellationTokenSource? _cts;
     private readonly StringBuilder _pendingSpeech = new();
+    /// <summary>The last answer came from the brain (a chat turn), so the conversation can go on.</summary>
+    private bool _chatTurn;
+    /// <summary>Listening for a reply after an answer: silence ends the conversation quietly.</summary>
+    private bool _followUp;
+    private readonly System.Windows.Forms.Timer _followUpDelay = new() { Interval = 350 };
+
+    /// <summary>"bye", "that's all", "never mind"... said on its own ends the conversation.</summary>
+    private static readonly System.Text.RegularExpressions.Regex Goodbye = new(
+        @"^\s*(ok(ay)?,?\s*)?(bye|goodbye|bye bye|good night|see you( later)?|talk (to you )?later|that'?s (all|it)( for now)?|that is all|" +
+        @"never ?mind|nothing|no,? (thanks|thank you)|no that'?s (all|it)|thanks,? that'?s (all|it)|stop listening|go to sleep|we'?re done)" +
+        @"[\s,.!]*(thanks|thank you)?[\s,.!]*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    private static readonly string[] Farewells = { "Talk to you later.", "Okay, I'm here if you need me.", "Bye for now.", "Sure. Call me anytime." };
 
     public JarvisState State { get; private set; }
+    /// <summary>Listening for a reply in conversation mode (no name needed).</summary>
+    public bool AwaitingReply => _followUp;
     public string Heard { get; private set; } = "";
     public string Reply { get; private set; } = "";
     /// <summary>Raw loudness 0..1 (mic while listening, voice while speaking). The UI smooths and decays it.</summary>
@@ -47,6 +62,7 @@ internal sealed class Jarvis : IDisposable
         _ojHost = new JarvisHost(() => _config.OpenJarvis, () => Tools is { } t && t.Start(_config.OpenJarvis.ToolsPort) ? t : null);
         _openJarvis = new JarvisClient(_ojHost, () => _config.OpenJarvis);
         _linger.Tick += (_, _) => { _linger.Stop(); Changed?.Invoke(); };
+        _followUpDelay.Tick += (_, _) => { _followUpDelay.Stop(); ListenForReply(); };
 
         _voice.Level += l => RawLevel = Math.Max(RawLevel * 0.6f, l);
         _voice.Partial += t => { Heard = t; Changed?.Invoke(); };
@@ -62,6 +78,9 @@ internal sealed class Jarvis : IDisposable
         _voice.SpeechFinished += Finish;
 
         Persona.Name = _config.AssistantName;
+        WhisperRecognizer.Preferred = _config.WhisperModel;
+        ApplyRecordingOption();
+        _voice.SetVolume(_config.VoiceVolume);
         _voice.ConfigureVoice(_config.AssistantVoice, _config.VoiceSpeed);
         if (_config.JarvisWakeWord) TrySetWakeWord(true);
         CommandsChanged();
@@ -97,6 +116,8 @@ internal sealed class Jarvis : IDisposable
 
     public void Cancel()
     {
+        _followUp = false;
+        _followUpDelay.Stop();
         _cts?.Cancel();
         _voice.StopSpeaking();
         _voice.StopListening();
@@ -107,6 +128,8 @@ internal sealed class Jarvis : IDisposable
     /// <summary>Runs the normal flow on typed text instead of speech (VISOR_JARVIS_ASK, for testing).</summary>
     public void AskText(string text)
     {
+        _followUpDelay.Stop();
+        if (_followUp) { _followUp = false; _voice.StopListening(); }
         _linger.Stop();
         Heard = "";
         Reply = "";
@@ -118,7 +141,7 @@ internal sealed class Jarvis : IDisposable
     private void WarmUpBrain()
     {
         if (UseOpenJarvis) _openJarvis.WarmUp();
-        else if (UseOllama) { _ollama.Model = _config.OllamaModel; _ollama.WarmUp(); }
+        else if (UseLocal) { _local.Model = _config.LocalModel; _local.WarmUp(); }
     }
 
     /// <summary>VISOR_JARVIS_DEMO=1: a silent "speaking" scene for screenshots and visual checks.</summary>
@@ -157,8 +180,12 @@ internal sealed class Jarvis : IDisposable
     private async Task HandleHeardAsync(string? text)
     {
         if (State != JarvisState.Listening) return;
+        bool followUp = _followUp;
+        _followUp = false;
+        _chatTurn = false;
         if (string.IsNullOrWhiteSpace(text))
         {
+            if (followUp) { Set(JarvisState.Idle); _linger.Start(); return; } // no reply: the conversation is over
             Show(JarvisState.Idle, Heard, "Sorry, I didn't catch that.");
             return;
         }
@@ -168,6 +195,12 @@ internal sealed class Jarvis : IDisposable
         if (CustomCommands.Match(text, _config.JarvisCommands) is { } command)
         {
             RunCommand(command);
+            return;
+        }
+        if (Goodbye.IsMatch(text))
+        {
+            _local.Forget();
+            SpeakNow(Farewells[Random.Shared.Next(Farewells.Length)]);
             return;
         }
         if (LocalCommands.TryHandle(text, out var local))
@@ -197,29 +230,30 @@ internal sealed class Jarvis : IDisposable
             {
                 await _openJarvis.AskAsync(text, onDelta, ct);
             }
-            else if (UseOllama)
+            else if (UseLocal)
             {
-                _ollama.Model = _config.OllamaModel;
-                await _ollama.AskAsync(text, onDelta, ct);
+                _local.Model = _config.LocalModel;
+                await _local.AskAsync(text, onDelta, ct);
             }
             else
             {
                 await _brain.AskAsync(text, LoadKey(_config), onDelta, ct);
             }
             if (ct.IsCancellationRequested) return;
+            _chatTurn = true;
             SpeakPending(flushAll: true);
             _voice.FinishSpeaking();
         }
         catch (OperationCanceledException) { }
         catch (ClaudeBrain.NeedsKeyException ex) { SpeakNow(ex.Message); }
-        catch (OllamaBrain.UnavailableException ex) { SpeakNow(ex.Message); }
+        catch (LocalBrain.UnavailableException ex) { SpeakNow(ex.Message); }
         catch (JarvisClient.UnavailableException ex) { SpeakNow(ex.Message); }
         catch (Exception ex)
         {
             LogError(ex);
             if (!ct.IsCancellationRequested)
-                SpeakNow(UseOpenJarvis ? "OpenJarvis didn't answer. Check that Ollama is running."
-                       : UseOllama ? "The local model didn't answer. Check that Ollama is running."
+                SpeakNow(UseOpenJarvis ? "OpenJarvis didn't answer. Check its model server in OpenJarvis settings."
+                       : UseLocal ? "The built-in model couldn't answer that."
                        : "I couldn't reach Claude just now. Check the internet connection.");
         }
     }
@@ -276,6 +310,16 @@ internal sealed class Jarvis : IDisposable
         Changed?.Invoke();
     }
 
+    /// <summary>Voice loudness 0..1, applied right away (saved by the caller).</summary>
+    public void SetVolume(float volume)
+    {
+        _config.VoiceVolume = Math.Clamp(volume, 0f, 1f);
+        _voice.SetVolume(_config.VoiceVolume);
+    }
+
+    /// <summary>Speak a short line with the saved voice, e.g. after the volume or speed changed.</summary>
+    public void SayTest(string text) => PreviewVoice(_config.AssistantVoice, _config.VoiceSpeed, text);
+
     /// <summary>"Test" in the voice settings: speak a line with a voice that isn't saved yet.</summary>
     public void PreviewVoice(string voice, float speed, string text)
     {
@@ -283,6 +327,9 @@ internal sealed class Jarvis : IDisposable
         _voice.Say(text);
         _voice.FinishSpeaking();
     }
+
+    public static string RecordingsDir => Path.Combine(AppConfig.Dir, "recordings");
+    public void ApplyRecordingOption() => WhisperRecognizer.SaveRecordingsTo = _config.SaveRecordings ? RecordingsDir : null;
 
     public void CommandsChanged() => WhisperRecognizer.ExtraVocabulary = CustomCommands.Vocabulary(_config.JarvisCommands);
 
@@ -320,9 +367,27 @@ internal sealed class Jarvis : IDisposable
     private void Finish()
     {
         if (State != JarvisState.Speaking) return;
+        if (_chatTurn && _config.JarvisConversation && VoiceEngine.CanListen)
+        {
+            // Keep the conversation going: listen for a reply once the voice has died away.
+            _chatTurn = false;
+            _followUpDelay.Start();
+            return;
+        }
         Set(JarvisState.Idle);
         _linger.Start(); // keep the answer readable for a moment
         Changed?.Invoke();
+    }
+
+    /// <summary>Listens for the user's reply after an answer; the answer stays on screen meanwhile.</summary>
+    private void ListenForReply()
+    {
+        if (State != JarvisState.Speaking) return; // cancelled meanwhile
+        _followUp = true;
+        Heard = "";
+        Set(JarvisState.Listening);
+        try { _voice.ListenOnce(); }
+        catch { _followUp = false; Set(JarvisState.Idle); _linger.Start(); }
     }
 
     private void Show(JarvisState state, string heard, string reply)
@@ -375,8 +440,10 @@ internal sealed class Jarvis : IDisposable
     {
         _cts?.Cancel();
         _linger.Dispose();
+        _followUpDelay.Dispose();
         _voice.Dispose();
         _openJarvis.Dispose();
+        _local.Dispose();
         _ojHost.Dispose();
     }
 }

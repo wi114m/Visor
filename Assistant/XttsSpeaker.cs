@@ -170,7 +170,7 @@ internal sealed class XttsSpeaker : IDisposable
                 var meter = new MeteringSampleProvider(_reader.ToSampleProvider(), _reader.WaveFormat.SampleRate / 30);
                 meter.StreamVolume += (_, e) => Level?.Invoke(Math.Clamp(e.MaxSampleValues.Max() * 1.6f, 0, 1));
                 var player = new WaveOutEvent { DesiredLatency = 120 };
-                player.Init(meter.ToWaveProvider());
+                player.Init(new LiveVolume(meter).ToWaveProvider());
                 player.PlaybackStopped += (_, _) => Finished(path, player);
                 _out = player;
                 player.Play();

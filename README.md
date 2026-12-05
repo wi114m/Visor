@@ -66,13 +66,13 @@ hotkey again to stop. Or just say "Jarvis" (wake word, tray menu > Jarvis).
   exit. The model takes about a minute to load, and the Piper voice speaks until it's ready. After that a
   sentence takes about 2 s on a GTX 1650. The server uses ~1.8 GB of video memory and gives it back
   after 3 idle minutes (the next sentence then takes 2-4 s longer).
-- **Everything else goes to a local model by default: free and offline.** Visor talks to
-  [Ollama](https://ollama.com) on `127.0.0.1:11434` with `llama3.2:1b` (1.3 GB, light on the GPU; `llama3.2:3b`
-  answers harder questions better). The model starts loading the moment you begin speaking and is
-  unloaded one minute after the last answer, so the GPU is free the rest of the time (a cold answer
-  starts 3-5 s later). A 2048-token context keeps
-  the whole model on a 4 GB GPU. Change the model with `OllamaModel` in `config.json`
-  (for example `llama3.2:3b`, `qwen2.5:3b`, or `llama3.1:8b` on a bigger GPU) after `ollama pull <name>`.
+- **Everything else goes to the built-in model by default: free, offline, no extra program.** Visor runs
+  Qwen2.5-0.5B-Instruct (`qwen2.5-0.5b-instruct-q4_k_m.gguf`, 469 MB in `%AppData%\Visor\models`) itself,
+  through llama.cpp ([LLamaSharp](https://github.com/SciSharp/LLamaSharp)), on 4 CPU threads; the GPU
+  isn't used. The model loads (about 1 s) the moment you begin speaking and is freed 3 minutes after the
+  last answer. The first word comes about 1.3 s after a question, then about 45 tokens per second
+  (i5-11400H). It's a small model: fine for short facts and chat, weak at reasoning. Any other chat
+  GGUF file works: put it in the models folder and set `LocalModel` in `config.json`.
 - **Or Claude** (tray menu > Jarvis > Answer with Claude): `claude-opus-5-5`, low effort for speed. The answer streams in
   and Jarvis starts speaking after the first sentence. Follow-up questions within five minutes keep the
   context. If a safety classifier declines a request, a server-side fallback model answers instead
@@ -80,12 +80,16 @@ hotkey again to stop. Or just say "Jarvis" (wake word, tray menu > Jarvis).
 - **Claude API key** (only for the Claude option): tray menu > Jarvis > Set Claude API key. It's encrypted with Windows DPAPI for your
   account. Without one, Visor uses `ANTHROPIC_API_KEY` or an `ant auth login` profile if you have one,
   and otherwise local commands still work.
-- **Speech recognition is Whisper** (whisper.cpp, model `ggml-base.en.bin`, 141 MB in
-  `%AppData%\Visor\models`), fully offline. It copes with accents and laptop mics far better than the
-  built-in Windows recognizer. Visor records until you pause for about a second, then transcribes in
-  roughly 1-2 s on the CPU. The model loads when you start talking and is freed after 3 idle minutes. The always-on wake word
-  check uses the small `ggml-tiny.en.bin` (75 MB) instead, and only a phrase that starts with the name
-  and carries a command is read again with base.en.
+- **Speech recognition is Whisper** (whisper.cpp, model `ggml-small.en.bin`, 465 MB in
+  `%AppData%\Visor\models`), fully offline. In tests it got 7 of 8 clean phrases word for word, against
+  4 of 8 for base.en, and still transcribes a short request in about 0.5 s on the CPU. The model loads when
+  you start talking and is freed after 3 idle minutes. The always-on wake word check uses the lighter
+  `ggml-base.en.bin` (141 MB), and only a phrase that starts with the name and carries a command is read
+  again with small.en. Without small.en, base.en does everything. `WhisperModel` in `config.json` picks a
+  model file by name. A repeated phrase ("open it. open it.") is collapsed, and decoding is capped by the
+  clip's length so a looping transcript can't keep the CPU busy.
+- **Tune recognition with your own voice**: tray menu > Jarvis > Keep my last 30 requests as audio. Each
+  request is saved in `%AppData%\Visor\recordings` as a WAV with a .txt of what Whisper heard.
   Quiet speech is picked up from about 0.006 RMS (laptop mics), and every recording is automatically
   amplified (up to 24x) before Whisper hears it. The wake word also accepts accented variants such as
   "Charvis" or "Darvis".
@@ -96,6 +100,14 @@ hotkey again to stop. Or just say "Jarvis" (wake word, tray menu > Jarvis).
   0.1% CPU. Say "Jarvis" (or "Hey/OK Jarvis") and wait, or say it in one breath: "Jarvis, open the
   browser". Other speech, including similar names, is ignored. While Jarvis is on screen the wake
   listener ignores the mic so it can't hear itself.
+- **Conversation mode** (on by default; panel tile or tray menu > Jarvis): after an answer from the model,
+  Jarvis listens for about 6 more seconds, so you can reply without saying the name. Silence ends the
+  conversation quietly; "bye", "that's all" or "never mind" ends it with a goodbye and clears what the
+  model remembers. The built-in model keeps the last 8 exchanges for 10 minutes. Commands such as
+  "open ..." end the conversation.
+- **Voice volume and speed**: sliders in the quick-settings panel (left click on the tray icon). Volume
+  changes are heard at once, even mid-sentence (Piper and cloned voices); the speaker icon mutes.
+  Saved as `VoiceVolume` / `VoiceSpeed` in `config.json`.
 - Answers are spoken with the Windows "David" voice. Nothing is loaded until you first talk to Jarvis.
 
 **ASCII live wallpaper** (tray menu > Live wallpaper)
@@ -141,7 +153,11 @@ precompiled (ReadyToRun). The tray and notch are ready in about 0.5 s (about 1.2
 - Drag with the left mouse button; positions are remembered.
 - Right-click a widget to lock all widgets, remove it, or edit a note.
 
-**Tray icon** (left or right click): Jarvis (talk, wake word, API key), add widget, lock widgets, show notch, move notch away from
+**Tray icon, left click**: the quick-settings panel: talk button, tiles for notch, wallpaper, wake word,
+widget lock, autostart and audio keeping, voice volume and speed sliders, where answers come from
+(built-in / Claude / OpenJarvis), shortcuts, and live CPU/RAM. Esc or a click elsewhere closes it.
+
+**Tray icon, right click** (or the gear in the panel): the full menu: Jarvis (talk, wake word, API key), add widget, lock widgets, show notch, move notch away from
 buttons and text, hide notch when there's no free space, show last background app, hide notch in fullscreen apps, **start with Windows**,
 open settings folder, quit.
 
@@ -187,12 +203,13 @@ Speed and load (GTX 1650, `qwen2.5:3b`):
 - Answers that need a tool take 1-3 s once the model is loaded; the first question after loading took
   about 50 s.
 - With a tool-using agent the answer arrives in one piece when the agent is done, so speaking starts
-  later than with the plain Ollama brain.
+  later than with the built-in brain.
 - Tool calling needs at least a 3B model; `llama3.2:1b` is not reliable for it.
 
 ### Set it up on a new PC
 
-1. Install [Ollama](https://ollama.com) and pull a model: `ollama pull qwen2.5:3b`.
+1. Run a model server for it, e.g. [Ollama](https://ollama.com) with `ollama pull qwen2.5:3b`
+   (OpenJarvis needs one; the built-in brain doesn't).
 2. Install [uv](https://docs.astral.sh/uv/), e.g. `winget install astral-sh.uv` or `pip install uv`.
    It downloads a suitable Python (3.10-3.13) by itself if needed.
 3. Get the source with the submodule:
@@ -268,8 +285,8 @@ Win.cs              window/UIA interop
 Wallpaper/          ASCII live wallpaper: AsciiRenderer (UI-free), Scenes (IAsciiScene x5),
                     GlyphAtlas, WallpaperSurface, DesktopHost (WorkerW / 24H2), AsciiWallpaper,
                     WallpaperSettingsForm
-Assistant/          Jarvis: flow and states, Whisper + SAPI voice engine, local commands, Ollama and
-                    Claude client (streaming), key dialog, hotkey, orb and edge glow
+Assistant/          Jarvis: flow and states, Whisper + SAPI voice engine, local commands, built-in
+                    model (LocalBrain, LLamaSharp), Claude client (streaming), key dialog, hotkey, orb and edge glow
 Assistant/OpenJarvis/  OpenJarvis backend: JarvisHost (process), JarvisClient (chat API),
                     VisorMcpServer (tools for the agent), OpenJarvisSettingsForm
 jarvis/             OpenJarvis (git submodule, unmodified, Apache-2.0)
@@ -288,11 +305,15 @@ To add a widget: subclass `DesktopWidget`, implement `Draw` and `StateKey`, then
 ## Debugging
 
 - `$env:VISOR_DEBUG="1"`: the notch stays open and widgets sit above all windows (for screenshots).
-- `$env:VISOR_JARVIS_ASK="question"` (+ `$env:VISOR_SILENT="1"`): asks Jarvis a typed question on start,
+- `$env:VISOR_JARVIS_ASK="question"` (+ `$env:VISOR_SILENT="1"`): asks Jarvis a typed question on start
+  (several turns separated by `|` make a scripted conversation),
   without the microphone (and without speaking).
 - `$env:VISOR_WALLPAPER_STATS="1"`: logs wallpaper fps, frame cost and per-frame allocations to
   `%AppData%\Visor\wallpaper.log`.
 - `$env:VISOR_JARVIS_DEMO="1"`: shows a silent "speaking" Jarvis scene for visual checks.
+- `$env:VISOR_OPEN_PANEL="1"`: opens the quick-settings panel on start (for screenshots).
+- `$env:VISOR_BRAINLOG="1"`: logs built-in model load time, answers, first-word time and tokens/s to
+  `%AppData%\Visor\logs\brain.log`.
 - `$env:VISOR_WAKELOG="1"`: logs mic levels and every phrase the wake listener checks to
   `%AppData%\Visor\wake.log` (useful if "Jarvis" doesn't trigger).
 - `$env:VISOR_PROBELOG="1"`: logs every UI Automation probe (points, control types, hits) to

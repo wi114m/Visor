@@ -29,6 +29,8 @@ internal sealed class VoiceEngine : IDisposable
     private XttsSpeaker? _xtts;
     private PiperSpeaker? _fallback; // speaks while the cloned voice is still loading
     private string _voiceSetting = "";
+    /// <summary>Voice loudness 0..1 (config VoiceVolume). Piper and cloned voices pick up changes mid-sentence.</summary>
+    public static volatile float Volume = 1f;
     private float _speed = 1f;
 
     private enum Mode { Off, Wake, Request }
@@ -219,6 +221,12 @@ internal sealed class VoiceEngine : IDisposable
         return "sapi:" + (win.FirstOrDefault(v => v.Contains("David")) ?? win.FirstOrDefault() ?? "");
     }
 
+    public void SetVolume(float volume)
+    {
+        Volume = Math.Clamp(volume, 0f, 1f);
+        if (_tts != null) _tts.Volume = (int)Math.Round(Volume * 100); // Windows voices: from the next sentence
+    }
+
     /// <summary>Switches voice and speed (takes effect from the next sentence).</summary>
     public void ConfigureVoice(string setting, float speed)
     {
@@ -271,6 +279,7 @@ internal sealed class VoiceEngine : IDisposable
                    voices.FirstOrDefault(v => v.Culture.Name.StartsWith("en"));
         if (pick != null) tts.SelectVoice(pick.Name);
         tts.Rate = Math.Clamp((int)Math.Round((_speed - 1f) * 10), -10, 10);
+        tts.Volume = (int)Math.Round(Volume * 100);
     }
 
     private PiperSpeaker Piper()
