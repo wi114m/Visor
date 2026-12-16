@@ -4,6 +4,10 @@ A lightweight Rainmeter-style app for Windows 10/11: a **functional notch** at t
 plus **desktop widgets**. It lives in the system tray, can start with Windows, and when idle uses
 about 0.1% CPU and ~15 MB of memory.
 
+<p align="center">
+  <img src="docs/screenshots/desktop.png" width="100%" alt="Visor: notch, desktop widgets and the ASCII live wallpaper">
+</p>
+
 ## Features
 
 **Notch** (top-center of the primary monitor)
@@ -130,6 +134,10 @@ hotkey again to stop. Or just say "Jarvis" (wake word, tray menu > Jarvis).
   allocated per frame, about 0.3-1.2 ms per frame. Quitting Visor removes the window and re-applies
   the original wallpaper.
 
+<p align="center">
+  <img src="docs/screenshots/wallpaper-settings.png" width="85%" alt="Live wallpaper settings with a preview">
+</p>
+
 **Lock screen** (tray menu > Live wallpaper > Use as lock screen picture): Windows doesn't let apps run on
 the lock screen, so Visor renders a full-resolution ASCII frame of your wallpaper scene and sets it as the
 lock screen picture, refreshed every 30 minutes, after each unlock and when settings change. Turning it off
@@ -156,6 +164,10 @@ precompiled (ReadyToRun). The tray and notch are ready in about 0.5 s (about 1.2
 **Tray icon, left click**: the quick-settings panel: talk button, tiles for notch, wallpaper, wake word,
 widget lock, autostart and audio keeping, voice volume and speed sliders, where answers come from
 (built-in / Claude / OpenJarvis), shortcuts, and live CPU/RAM. Esc or a click elsewhere closes it.
+
+<p align="center">
+  <img src="docs/screenshots/quick-panel.png" width="320" alt="Quick-settings panel">
+</p>
 
 **Tray icon, right click** (or the gear in the panel): the full menu: Jarvis (talk, wake word, API key), add widget, lock widgets, show notch, move notch away from
 buttons and text, hide notch when there's no free space, show last background app, hide notch in fullscreen apps, **start with Windows**,
